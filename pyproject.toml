@@ -1,0 +1,14 @@
+[project]
+name = "xp-tech-challenge"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "matplotlib>=3.10.8",
+    "numpy>=2.2.6",
+    "pandas>=2.3.3",
+    "scipy>=1.15.3",
+    "scipy-stubs>=1.15.3.0",
+    "streamlit>=1.54.0",
+]
