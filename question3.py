@@ -77,51 +77,46 @@ def generate_gbm_paths(S0, T, mu, sigma, q, N, m):
     
     return paths
 
-def simulate_delta_hedging(paths, K, T, r, q, sigma_imp, option_type='call'):
-    """
-    Simulates the delta-hedging process for m paths.
-    """
-    m, n_steps_plus_1 = paths.shape
-    N = n_steps_plus_1 - 1
-    dt = T / N
+def simulate_decoupled_hedging(paths, K, T, r, q, sigma_imp, option_type, n_hedge):
+    m, n_path_points = paths.shape
+    N_path = n_path_points - 1
+    dt_path = T / N_path
     
-    # 1. Initialize tracking arrays (m paths)
-    # cash_account: keeps track of our bank balance
-    # current_delta: keeps track of how many shares we currently hold
+    # Calculate how many path steps occur between each hedge
+    # Example: If N_path=100 and n_hedge=10, we hedge every 10 steps.
+    step_gap = N_path // n_hedge 
+    
     cash_account = np.zeros(m)
     current_delta = np.zeros(m)
     
-    # --- STEP 0: INITIALIZATION (t = 0) ---
+    # --- INITIALIZATION (t=0) ---
     S0 = paths[:, 0]
-    # Price the option we just sold
     v0 = BlackScholesEngine.price(S0, K, T, r, q, sigma_imp, option_type)
-    # Calculate initial delta needed
     current_delta = BlackScholesEngine.delta(S0, K, T, r, q, sigma_imp, option_type)
-    
-    # Cash starts with the premium received minus the cost of shares
     cash_account = v0 - (current_delta * S0)
     
-    # --- STEPS 1 to N-1: REBALANCING ---
-    for t_idx in range(1, N):
-        t_current = t_idx * dt
-        tau = T - t_current # Time remaining
+    # --- THE LOOP ---
+    for t_idx in range(1, N_path + 1):
         St = paths[:, t_idx]
+        tau = T - (t_idx * dt_path)
         
-        # A. Update cash for interest earned/paid
-        cash_account *= np.exp(r * dt)
+        # 1. Update Cash (Every step the bank collects interest and dividends)
+        cash_account *= np.exp(r * dt_path)
+        cash_account += current_delta * St * (np.exp(q * dt_path) - 1)
         
-        # B. Add dividends earned from the shares we hold
-        # (Stock price effectively drops by q, so we receive that drop in cash)
-        dividends = current_delta * St * (np.exp(q * dt) - 1)
-        cash_account += dividends
-        
-        # C. Rebalance: Find new delta and trade
-        new_delta = BlackScholesEngine.delta(St, K, tau, r, q, sigma_imp, option_type)
-        shares_to_buy_sell = new_delta - current_delta
-        
-        # D. Update cash for the cost of the trade
-        cash_account -= shares_to_buy_sell * St
-        current_delta = new_delta
+        # 2. Rebalance ONLY if we are at a hedge interval
+        # We don't hedge at the very last step (maturity), we liquidate instead.
+        if t_idx % step_gap == 0 and t_idx < N_path:
+            new_delta = BlackScholesEngine.delta(St, K, tau, r, q, sigma_imp, option_type)
+            cash_account -= (new_delta - current_delta) * St
+            current_delta = new_delta
+            
+    # --- MATURITY (t=T) ---
+    ST = paths[:, -1]
+    payoff = np.maximum(ST - K, 0) if option_type == 'call' else np.maximum(K - ST, 0)
+    
+    terminal_pnl = cash_account + (current_delta * ST) - payoff
+    return terminal_pnl, payoff
         
     # --- STEP N: MATURITY (t = T) ---
     ST = paths[:, -1]
@@ -235,7 +230,8 @@ def main():
     mu = st.sidebar.slider("Realized Drift ($\mu$)", -0.5, 0.5, 0.07)
 
     st.sidebar.header("Simulation Settings")
-    N = st.sidebar.number_input("Rebalancing Steps ($N$)", value=252)
+    N = st.sidebar.number_input("Number of price movements ($N$)", value=252)
+    n_hedge = st.sidebar.number_input("Number of re-balance ($rebalances$)", value=252)
     m = st.sidebar.number_input("Number of Paths ($m$)", value=1000)
 
     # --- EXECUTION ---
@@ -244,7 +240,7 @@ def main():
         paths = generate_gbm_paths(S0, T, mu, sigma_real, q, int(N), int(m))
         
         # 2. Run Hedging Loop (Phase 3)
-        terminal_pnl, payoffs = simulate_delta_hedging(paths, K, T, r, q, sigma_imp, option_type)
+        terminal_pnl, payoffs = simulate_decoupled_hedging(paths, K, T, r, q, sigma_imp, option_type, n_hedge)
         
         # 3. Aggregation & Analysis (Phase 4)
         metrics_df, _ = analyze_simulation_results(terminal_pnl, payoffs)
